@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>متابعة الطلب - بيجر الكافيه</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      background: #121212;
+      color: #f5f5f5;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      padding: 20px;
+    }
+    .card {
+      background: #1e1e1e;
+      border: 1px solid #2e2e2e;
+      border-radius: 16px;
+      padding: 24px;
+      width: 100%;
+      max-width: 400px;
+      text-align: center;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+    }
+    h2 { margin-top: 0; font-size: 1.35rem; }
+    input {
+      width: 100%;
+      padding: 14px;
+      font-size: 1.2rem;
+      text-align: center;
+      border-radius: 10px;
+      border: 1px solid #3a3a3a;
+      background: #141414;
+      color: #fff;
+      margin-bottom: 14px;
+    }
+    button {
+      width: 100%;
+      padding: 14px;
+      font-size: 1rem;
+      font-weight: bold;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      background: #c89d66;
+      color: #121212;
+      margin-top: 8px;
+    }
+    .qr-box {
+      margin-top: 18px;
+      padding: 14px;
+      background: #ffffff;
+      border-radius: 12px;
+      display: none;
+      justify-content: center;
+      align-items: center;
+      flex-direction: column;
+    }
+    .qr-caption {
+      color: #121212;
+      font-size: 0.85rem;
+      font-weight: bold;
+      margin-top: 8px;
+    }
+    .status-box {
+      margin-top: 16px;
+      padding: 22px 18px;
+      border-radius: 12px;
+      background: #262626;
+      display: none;
+    }
+    .status-ready {
+      background: #1b4332 !important;
+      border: 2px solid #40916c;
+      animation: pulse 1s infinite;
+    }
+    .btn-sound {
+      background: #f4a261;
+      color: #121212;
+      display: none;
+    }
+    .btn-stop {
+      background: #e63946;
+      color: #fff;
+      display: none;
+    }
+    @keyframes pulse {
+      0% { transform: scale(1); }
+      50% { transform: scale(1.03); }
+      100% { transform: scale(1); }
+    }
+  </style>
+</head>
+<body>
+  <div class="card" id="mainCard">
+    <h2 id="pageTitle">متابعة حالة الطلب ☕</h2>
+
+    <div id="manualForm">
+      <p style="color:#aaa; font-size:0.9rem;">أدخل رقم فاتورتك لتوليد الباركود وتفعيل التنبيه</p>
+      <input type="number" id="orderInput" placeholder="مثال: 105" />
+      <button onclick="startTracking(document.getElementById('orderInput').value.trim(), true)">
+        تفعيل التنبيه وتوليد الباركود
+      </button>
+    </div>
+
+    <div class="qr-box" id="qrBox">
+      <div id="qrcode"></div>
+      <div class="qr-caption" id="qrCaption"></div>
+    </div>
+
+    <div class="status-box" id="statusBox">
+      <div id="statusText" style="font-size:1.25rem; font-weight:bold;"></div>
+      <div id="statusHint" style="font-size:0.84rem; color:#ccc; margin-top:10px;">
+        تأكد من رفع مستوى الصوت وإلغاء وضع الصامت في الجوال
+      </div>
+      <button class="btn-sound" id="unlockSoundBtn" onclick="manualUnlockAndPlay()">
+        تشغيل نغمة التنبيه الآن 🔊
+      </button>
+      <button class="btn-stop" id="stopAlertBtn" onclick="stopAlertLoop()">
+        إيقاف التنبيه 🔇
+      </button>
+    </div>
+  </div>
+
+  <script>
+    const DB_URL = "https://cafe-pager-42ba8-default-rtdb.asia-southeast1.firebasedatabase.app";
+
+    let pollInterval = null;
+    let alertLoop = null;
+    let alertTriggered = false;
+    let audioCtx = null;
+    let currentReadyOrder = null;
+    let wakeLock = null;
+
+    async function requestWakeLock() {
+      try {
+        if ('wakeLock' in navigator) {
+          wakeLock = await navigator.wakeLock.request('screen');
+        }
+      } catch (e) {}
+    }
+
+    function playCafeChime() {
+      try {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) {
+          document.getElementById('unlockSoundBtn').style.display = 'block';
+          return false;
+        }
+
+        if (!audioCtx) {
+          audioCtx = new AudioContextClass();
+        }
+
+        if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
+          audioCtx.resume();
+          document.getElementById('unlockSoundBtn').style.display = 'block';
+        }
+
+        const now = audioCtx.currentTime;
+
+        // النغمة الأولى
+        const osc1 = audioCtx.createOscillator();
+        const gain1 = audioCtx.createGain();
+        osc1.type = 'sawtooth';
+        osc1.frequency.setValueAtTime(784, now); // G5
+        gain1.gain.setValueAtTime(0.01, now);
+        gain1.gain.exponentialRampToValueAtTime(0.45, now + 0.03);
+        gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+        osc1.connect(gain1);
+        gain1.connect(audioCtx.destination);
+        osc1.start(now);
+        osc1.stop(now + 0.36);
+
+        // النغمة الثانية
+        const osc2 = audioCtx.createOscillator();
+        const gain2 = audioCtx.createGain();
+        osc2.type = 'sawtooth';
+        osc2.frequency.setValueAtTime(1046.5, now + 0.22); // C6
+        gain2.gain.setValueAtTime(0.01, now + 0.22);
+        gain2.gain.exponentialRampToValueAtTime(0.45, now + 0.25);
+        gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+        osc2.connect(gain2);
+        gain2.connect(audioCtx.destination);
+        osc2.start(now + 0.22);
+        osc2.stop(now + 0.66);
+
+        if (navigator.vibrate) navigator.vibrate([350, 120, 350]);
+
+        if (audioCtx.state === 'running') {
+          document.getElementById('unlockSoundBtn').style.display = 'none';
+          return true;
+        } else {
+          document.getElementById('unlockSoundBtn').style.display = 'block';
+          return false;
+        }
+      } catch (e) {
+        document.getElementById('unlockSoundBtn').style.display = 'block';
+        return false;
+      }
+    }
+
+    function startAlertLoop() {
+      stopAlertLoop();
+      document.getElementById('stopAlertBtn').style.display = 'block';
+      const ok = playCafeChime();
+      if (!ok) {
+        document.getElementById('unlockSoundBtn').style.display = 'block';
+      }
+      alertLoop = setInterval(playCafeChime, 2200);
+    }
+
+    function manualUnlockAndPlay() {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioContextClass();
+      audioCtx.resume().then(() => {
+        startAlertLoop();
+      }).catch(() => {
+        playCafeChime();
+      });
+    }
+
+    function stopAlertLoop() {
+      if (alertLoop) {
+        clearInterval(alertLoop);
+        alertLoop = null;
+      }
+      document.getElementById('stopAlertBtn').style.display = 'none';
+      document.getElementById('unlockSoundBtn').style.display = 'none';
+    }
+
+    function sendBrowserNotification(orderNum) {
+      if (!("Notification" in window)) return;
+      if (Notification.permission === "granted") {
+        new Notification("طلبك جاهز للاستلام ☕", {
+          body: `الطلب رقم (${orderNum}) أصبح جاهزاً الآن.`,
+          requireInteraction: true
+        });
+      }
+    }
+
+    function generateQR(orderNum) {
+      const qrBox = document.getElementById('qrBox');
+      const qrContainer = document.getElementById('qrcode');
+      const caption = document.getElementById('qrCaption');
+
+      qrContainer.innerHTML = "";
+      const baseUrl = window.location.href.split('?')[0];
+      const targetUrl = `${baseUrl}?order=${encodeURIComponent(orderNum)}`;
+
+      new QRCode(qrContainer, {
+        text: targetUrl,
+        width: 150,
+        height: 150
+      });
+
+      caption.textContent = `باركود الطلب #${orderNum}`;
+      qrBox.style.display = 'flex';
+    }
+
+    async function startTracking(num, showQRBox = false) {
+      if (!num) return alert('الرجاء إدخال رقم الطلب');
+
+      stopAlertLoop();
+      alertTriggered = false;
+      currentReadyOrder = num;
+      requestWakeLock();
+
+      document.getElementById('manualForm').style.display = 'none';
+      document.getElementById('pageTitle').textContent = `طلب رقم #${num}`;
+
+      if (showQRBox) {
+        generateQR(num);
+      } else {
+        document.getElementById('qrBox').style.display = 'none';
+      }
+
+      if ("Notification" in window && Notification.permission === "default") {
+        try { await Notification.requestPermission(); } catch (e) {}
+      }
+
+      const box = document.getElementById('statusBox');
+      const text = document.getElementById('statusText');
+      box.style.display = 'block';
+      box.classList.remove('status-ready');
+      text.innerHTML = `⏳ طلبك قيد التحضير...`;
+
+      if (pollInterval) clearInterval(pollInterval);
+
+      const checkOrder = async () => {
+        try {
+          const res = await fetch(`${DB_URL}/orders/${num}.json`);
+          const data = await res.json();
+
+          if (!data) {
+            box.classList.remove('status-ready');
+            text.innerHTML = `⏳ بانتظار بدء التحضير...`;
+            return;
+          }
+
+          if (data.status === 'ready') {
+            box.classList.add('status-ready');
+            text.innerHTML = `✅ طلبك رقم (${num}) جاهز للاستلام الآن!`;
+            if (!alertTriggered) {
+              alertTriggered = true;
+              startAlertLoop();
+              sendBrowserNotification(num);
+            }
+          } else {
+            box.classList.remove('status-ready');
+            text.innerHTML = `⏳ طلبك قيد التحضير...`;
+          }
+        } catch (err) {
+          console.error(err);
+        }
+      };
+
+      checkOrder();
+      pollInterval = setInterval(checkOrder, 1500);
+    }
+
+    // أي لمسة في الصفحة تحاول تفعيل الصوت لو كان معلقاً
+    document.addEventListener('pointerdown', () => {
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+      if (alertTriggered && alertLoop) {
+        playCafeChime();
+      }
+    }, { passive: true });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        requestWakeLock();
+        if (alertTriggered && !alertLoop && currentReadyOrder) {
+          startAlertLoop();
+        }
+      }
+    });
+
+    window.addEventListener('DOMContentLoaded', () => {
+      const params = new URLSearchParams(window.location.search);
+      const orderParam = params.get('order');
+      if (orderParam) {
+        startTracking(orderParam.trim(), false);
+      }
+    });
+  </script>
+</body>
+</html>
