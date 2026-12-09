@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>الكاشير - بيجر الكافيه</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      background: #121212;
+      color: #f5f5f5;
+      padding: 28px 18px;
+      display: flex;
+      justify-content: center;
+    }
+    .panel {
+      background: #1e1e1e;
+      border: 1px solid #2e2e2e;
+      border-radius: 16px;
+      padding: 24px;
+      width: 100%;
+      max-width: 640px;
+    }
+    .badge {
+      display: inline-block;
+      background: #2b241b;
+      color: #e0b277;
+      padding: 4px 10px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      margin-bottom: 10px;
+    }
+    h2 { margin: 0 0 18px; }
+    .add-row { display: flex; gap: 10px; margin-bottom: 22px; }
+    input {
+      flex: 1;
+      padding: 13px 16px;
+      font-size: 1.15rem;
+      border-radius: 10px;
+      border: 1px solid #3a3a3a;
+      background: #141414;
+      color: #fff;
+    }
+    button {
+      padding: 13px 20px;
+      font-size: 1rem;
+      font-weight: bold;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      background: #c89d66;
+      color: #121212;
+    }
+    .order-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #262626;
+      padding: 14px 16px;
+      border-radius: 10px;
+      margin-bottom: 10px;
+      gap: 10px;
+    }
+    .actions { display: flex; gap: 8px; }
+    .btn-qr {
+      background: #c89d66;
+      color: #121212;
+      padding: 8px 12px;
+      font-size: 0.88rem;
+    }
+    .btn-del {
+      background: #3d3d3d;
+      color: #fff;
+      padding: 8px 12px;
+      font-size: 0.88rem;
+    }
+    .qr-modal {
+      margin-top: 20px;
+      background: #ffffff;
+      color: #121212;
+      padding: 18px;
+      border-radius: 14px;
+      text-align: center;
+      display: none;
+    }
+    #qrBox {
+      display: flex;
+      justify-content: center;
+      margin: 12px 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <span class="badge">واجهة الكاشير</span>
+    <h2>إضافة طلبات العملاء 🧾</h2>
+    <div class="add-row">
+      <input type="number" id="newOrderInput" placeholder="رقم الفاتورة / الطلب..." />
+      <button onclick="addOrder()">إضافة طلب</button>
+    </div>
+    <div id="ordersList"></div>
+
+    <div class="qr-modal" id="qrModal">
+      <div style="font-weight:bold; font-size:1.1rem;" id="qrTitle"></div>
+      <div id="qrBox"></div>
+      <div style="font-size:0.85rem; color:#444;">خلي العميل يمسح الباركود بجواله لمتابعة طلبه</div>
+      <button onclick="closeQR()" style="margin-top:12px; background:#1e1e1e; color:#fff; padding:8px 18px;">إغلاق</button>
+    </div>
+  </div>
+
+  <script>
+    const DB_URL = "https://cafe-pager-42ba8-default-rtdb.asia-southeast1.firebasedatabase.app";
+
+    function showQR(orderNum) {
+      const modal = document.getElementById('qrModal');
+      const box = document.getElementById('qrBox');
+      const title = document.getElementById('qrTitle');
+
+      box.innerHTML = "";
+      // رابط صفحة العميل في نفس المجلد مع تمرير رقم الطلب
+      const basePath = window.location.href.substring(0, window.location.href.lastIndexOf('/') + 1);
+      const customerUrl = `${basePath}index.html?order=${encodeURIComponent(orderNum)}`;
+
+      new QRCode(box, {
+        text: customerUrl,
+        width: 170,
+        height: 170
+      });
+
+      title.textContent = `باركود الطلب #${orderNum}`;
+      modal.style.display = 'block';
+    }
+
+    function closeQR() {
+      document.getElementById('qrModal').style.display = 'none';
+    }
+
+    async function addOrder() {
+      const input = document.getElementById('newOrderInput');
+      const num = input.value.trim();
+      if (!num) return;
+
+      await fetch(`${DB_URL}/orders/${num}.json`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'preparing', createdAt: Date.now() })
+      });
+
+      input.value = '';
+      await loadOrders();
+      showQR(num);
+    }
+
+    async function deleteOrder(num) {
+      await fetch(`${DB_URL}/orders/${num}.json`, { method: 'DELETE' });
+      loadOrders();
+    }
+
+    async function loadOrders() {
+      try {
+        const res = await fetch(`${DB_URL}/orders.json`);
+        const data = await res.json() || {};
+        const list = document.getElementById('ordersList');
+        list.innerHTML = '';
+
+        const keys = Object.keys(data);
+        if (keys.length === 0) {
+          list.innerHTML = `<p style="color:#888; text-align:center;">لا توجد طلبات نشطة حالياً</p>`;
+          return;
+        }
+
+        keys.forEach(num => {
+          const isReady = data[num].status === 'ready';
+          list.innerHTML += `
+            <div class="order-item">
+              <div>
+                <strong style="font-size:1.15rem;">طلب #${num}</strong>
+                <span style="margin-right:10px; font-size:0.9rem; color:${isReady ? '#52b788' : '#e9c46a'};">
+                  ${isReady ? '✅ تم تنبيه العميل (جاهز)' : '⏳ قيد التحضير عند الباريستا'}
+                </span>
+              </div>
+              <div class="actions">
+                <button class="btn-qr" onclick="showQR('${num}')">باركود</button>
+                <button class="btn-del" onclick="deleteOrder('${num}')">حذف</button>
+              </div>
+            </div>
+          `;
+        });
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    loadOrders();
+    setInterval(loadOrders, 2000);
+  </script>
+</body>
+</html>
